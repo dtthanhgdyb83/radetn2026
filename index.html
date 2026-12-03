@@ -131,6 +131,10 @@
                             <i class="fa-solid fa-plus"></i>
                             <span>Thêm câu hỏi vào NH</span>
                         </button>
+                        <button onclick="pushExamToFirebase()" class="bg-sky-600 hover:bg-sky-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold shadow-sm hover:shadow transition flex items-center gap-2">
+                            <i class="fa-solid fa-cloud-arrow-up"></i>
+                            <span>Phát đề lên Cloud</span>
+                        </button>
                         <button onclick="exportToWord()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold shadow-sm hover:shadow transition flex items-center gap-2">
                             <i class="fa-solid fa-file-word"></i>
                             <span>Xuất File Word (.doc)</span>
@@ -443,7 +447,14 @@
                     </h2>
                     <p class="text-sm text-slate-500 mt-0.5">Dữ liệu được lưu trữ tự động trên trình duyệt. Giáo viên có thể xuất báo cáo CSV/Excel hoặc cấu hình đồng bộ Cloud.</p>
                 </div>
-                <div class="flex flex-wrap gap-2.5">
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <span id="cloud-status-badge" class="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-500 border border-slate-200">
+                        <i class="fa-solid fa-hard-drive mr-1"></i> Lưu cục bộ (Offline)
+                    </span>
+                    <button onclick="syncSubmissionsFromFirebase(true)" class="bg-sky-600 hover:bg-sky-700 text-white px-3.5 py-2 rounded-xl text-sm font-semibold shadow-sm transition flex items-center gap-2">
+                        <i class="fa-solid fa-rotate"></i>
+                        <span>Tải bài từ Cloud</span>
+                    </button>
                     <button onclick="openCloudConfigModal()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3.5 py-2 rounded-xl text-sm font-semibold transition flex items-center gap-2 border border-slate-300">
                         <i class="fa-solid fa-cloud-arrow-up text-sky-600"></i>
                         <span>Cấu hình Firebase Cloud</span>
@@ -1111,11 +1122,24 @@
         // =====================================================================
         // INITIALIZATION
         // =====================================================================
-        window.onload = function () {
+        window.onload = async function () {
+            const urlParams = new URLSearchParams(window.location.search);
+            const fbParam = urlParams.get('fb');
+            if (fbParam) {
+                localStorage.setItem('thpt2025_firebase_url', fbParam.trim().replace(/\/+$/, ''));
+            }
+
+            updateCloudStatusUI();
             saveQuestionBank();
-            generateRandomExam(false); // Tạo đề chuẩn 24 + 4 câu ngay khi mở trang
+
+            const loadedFromCloud = await pullExamFromFirebase();
+            if (!loadedFromCloud) {
+                generateRandomExam(false); // Tạo đề chuẩn 24 + 4 câu ngay khi mở trang
+            }
+
             updateSubmissionsBadge();
             renderSubmissionsTable();
+            syncSubmissionsFromFirebase(false);
         };
 
         function saveQuestionBank() {
@@ -2060,6 +2084,13 @@
             submissions.unshift(record);
             saveSubmissions();
 
+            // Gửi kết quả lên Firebase Cloud (nếu đã cấu hình)
+            pushSubmissionToFirebase(record).then(synced => {
+                if (synced) {
+                    showToast('Đã đồng bộ bài làm lên máy chủ Firebase của giáo viên!', 'info');
+                }
+            });
+
             // Hiển thị màn hình kết quả
             renderExamResultScreen(record);
             showToast(`Nộp bài thành công! Tổng điểm của bạn: ${totalScore.toFixed(2)} điểm`, 'success');
@@ -2286,39 +2317,229 @@
             openModal('Xác nhận Xóa lịch sử', body, footer);
         }
 
-        function clearAllSubmissions() {
+        async function clearAllSubmissions() {
             submissions = [];
             saveSubmissions();
+            const baseUrl = getFirebaseBaseUrl();
+            if (baseUrl) {
+                try {
+                    await fetch(`${baseUrl}/submissions.json`, { method: 'DELETE' });
+                } catch (e) {
+                    console.error('Lỗi xóa trên Firebase:', e);
+                }
+            }
             closeModal();
             showToast('Đã xóa sạch lịch sử nộp bài.', 'info');
         }
 
+        // =====================================================================
+        // FIREBASE REALTIME DATABASE INTEGRATION (REST API)
+        // =====================================================================
+        function getFirebaseBaseUrl() {
+            const raw = localStorage.getItem('thpt2025_firebase_url') || '';
+            return raw.trim().replace(/\/+$/, '');
+        }
+
+        function updateCloudStatusUI() {
+            const badge = document.getElementById('cloud-status-badge');
+            if (!badge) return;
+            const url = getFirebaseBaseUrl();
+            if (url) {
+                badge.className = 'text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200';
+                badge.innerHTML = `<i class="fa-solid fa-cloud-check mr-1"></i> Đã kết nối Firebase`;
+            } else {
+                badge.className = 'text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-500 border border-slate-200';
+                badge.innerHTML = `<i class="fa-solid fa-hard-drive mr-1"></i> Lưu cục bộ (Offline)`;
+            }
+        }
+
+        async function pushSubmissionToFirebase(record) {
+            const baseUrl = getFirebaseBaseUrl();
+            if (!baseUrl) return false;
+
+            try {
+                const res = await fetch(`${baseUrl}/submissions/${record.id}.json`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(record)
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return true;
+            } catch (err) {
+                console.error('Lỗi gửi bài lên Firebase:', err);
+                showToast('Không thể đồng bộ lên Firebase (kiểm tra mạng hoặc Rules). Bài đã lưu trên máy!', 'warning');
+                return false;
+            }
+        }
+
+        async function syncSubmissionsFromFirebase(notify = false) {
+            const baseUrl = getFirebaseBaseUrl();
+            if (!baseUrl) {
+                if (notify) showToast('Chưa cấu hình URL Firebase Database!', 'warning');
+                return;
+            }
+
+            try {
+                if (notify) showToast('Đang tải dữ liệu từ Firebase...', 'info');
+                const res = await fetch(`${baseUrl}/submissions.json`);
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+
+                const data = await res.json();
+                if (!data) {
+                    if (notify) showToast('Trên Firebase chưa có bài nộp nào.', 'info');
+                    return;
+                }
+
+                const cloudList = Object.values(data).sort((a, b) => {
+                    const timeA = Number(String(a.id).replace('sub_', '')) || 0;
+                    const timeB = Number(String(b.id).replace('sub_', '')) || 0;
+                    return timeB - timeA;
+                });
+
+                const localReal = submissions.filter(s => !s.isSample);
+                const mergedMap = new Map();
+                [...cloudList, ...localReal].forEach(item => mergedMap.set(item.id, item));
+
+                submissions = Array.from(mergedMap.values());
+                saveSubmissions();
+                if (notify) showToast(`Đã đồng bộ ${cloudList.length} bài nộp từ Firebase!`, 'success');
+            } catch (err) {
+                console.error('Lỗi tải dữ liệu từ Firebase:', err);
+                if (notify) showToast('Lỗi kết nối Firebase! Hãy kiểm tra lại URL hoặc quyền đọc/ghi.', 'error');
+            }
+        }
+
+        async function pushExamToFirebase() {
+            const baseUrl = getFirebaseBaseUrl();
+            if (!baseUrl) {
+                openCloudConfigModal();
+                showToast('Vui lòng nhập URL Firebase trước khi phát đề!', 'warning');
+                return;
+            }
+
+            const payload = {
+                meta: {
+                    org: document.getElementById('meta-org').value,
+                    title: document.getElementById('meta-title').value,
+                    code: document.getElementById('meta-code').value
+                },
+                exam: currentExam,
+                updatedAt: new Date().toLocaleString('vi-VN')
+            };
+
+            try {
+                const res = await fetch(`${baseUrl}/active_exam.json`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                showToast(`Đã phát đề Mã ${payload.meta.code} lên Firebase Cloud!`, 'success');
+            } catch (err) {
+                showToast('Lỗi khi phát đề lên Firebase: ' + err.message, 'error');
+            }
+        }
+
+        async function pullExamFromFirebase() {
+            const baseUrl = getFirebaseBaseUrl();
+            if (!baseUrl) return false;
+
+            try {
+                const res = await fetch(`${baseUrl}/active_exam.json`);
+                if (!res.ok) return false;
+                const data = await res.json();
+                if (data && data.exam && data.exam.part1) {
+                    currentExam = data.exam;
+                    if (data.meta) {
+                        document.getElementById('meta-org').value = data.meta.org || '';
+                        document.getElementById('meta-title').value = data.meta.title || '';
+                        document.getElementById('meta-code').value = data.meta.code || '';
+                    }
+                    renderExamPreview();
+                    return true;
+                }
+            } catch (err) {
+                console.warn('Không tải được đề từ Cloud, dùng đề mặc định:', err);
+            }
+            return false;
+        }
+
         function openCloudConfigModal() {
-            const savedUrl = localStorage.getItem('thpt2025_firebase_url') || '';
+            const savedUrl = getFirebaseBaseUrl();
+            const shareLink = savedUrl ? `${window.location.origin}${window.location.pathname}?fb=${encodeURIComponent(savedUrl)}` : '';
             const body = `
                 <div class="space-y-3">
-                    <p class="text-sm text-slate-600">Khi triển khai file <code>index.html</code> lên <strong>GitHub Pages</strong>, mặc định kết quả thi lưu trên trình duyệt của từng thí sinh (LocalStorage). Nếu giáo viên muốn thu bài tập trung từ nhiều máy học sinh khác nhau, hãy dán URL của <strong>Firebase Realtime Database</strong> vào bên dưới:</p>
+                    <p class="text-sm text-slate-600">Dán đường dẫn <strong>Firebase Realtime Database URL</strong> để đồng bộ đề thi và thu bài tập trung từ tất cả học sinh:</p>
                     <div>
-                        <label class="block text-xs font-bold text-slate-700 mb-1">Firebase Realtime Database URL (Tùy chọn):</label>
-                        <input type="url" id="firebase-db-url" value="${escapeAttr(savedUrl)}" placeholder="https://your-project-default-rtdb.firebaseio.com" class="w-full p-2.5 border border-slate-300 rounded-xl text-sm font-mono">
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Firebase Realtime Database URL:</label>
+                        <div class="flex gap-2">
+                            <input type="url" id="firebase-db-url" value="${escapeAttr(savedUrl)}" placeholder="https://your-project-default-rtdb.firebaseio.com" class="flex-1 p-2.5 border border-slate-300 rounded-xl text-sm font-mono">
+                            <button type="button" onclick="testFirebaseConnection()" class="px-3 py-2 bg-sky-100 hover:bg-sky-200 text-sky-800 rounded-xl text-xs font-bold whitespace-nowrap">
+                                <i class="fa-solid fa-plug-circle-check mr-1"></i> Kiểm tra
+                            </button>
+                        </div>
+                        <div id="firebase-test-result" class="text-xs mt-1.5 font-medium"></div>
                     </div>
-                    <div class="bg-blue-50 p-3 rounded-xl text-xs text-blue-800">
-                        <strong>Mẹo nhanh:</strong> Tạo dự án miễn phí tại <em>console.firebase.google.com</em> → Realtime Database → Chế độ Test Mode → Copy đường dẫn URL dán vào đây.
+                    ${shareLink ? `
+                    <div class="bg-emerald-50 border border-emerald-200 p-3 rounded-xl text-xs text-emerald-900 space-y-1">
+                        <div class="font-bold">Link thi nhanh cho học sinh (đã gắn sẵn cấu hình):</div>
+                        <input type="text" readonly value="${escapeAttr(shareLink)}" onclick="this.select()" class="w-full p-1.5 bg-white border border-emerald-300 rounded font-mono text-[11px]">
+                    </div>` : ''}
+                    <div class="bg-blue-50 p-3 rounded-xl text-xs text-blue-800 space-y-1">
+                        <div><strong>Hướng dẫn cấu hình nhanh:</strong></div>
+                        <div>1. Vào <em>console.firebase.google.com</em> → Tạo Project → <strong>Realtime Database</strong>.</div>
+                        <div>2. Vào tab <strong>Rules</strong>, đặt <code>".read": true, ".write": true</code> rồi bấm <strong>Publish</strong>.</div>
+                        <div>3. Copy đường dẫn URL dán vào ô trên và bấm <strong>Lưu & Đồng bộ ngay</strong>.</div>
                     </div>
                 </div>
             `;
             const footer = `
                 <button onclick="closeModal()" class="px-4 py-2 bg-slate-200 rounded-xl text-sm font-semibold">Đóng</button>
-                <button onclick="saveCloudConfig()" class="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-semibold">Lưu cấu hình</button>
+                <button onclick="saveCloudConfig()" class="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-semibold">Lưu & Đồng bộ ngay</button>
             `;
-            openModal('Cấu hình Đồng bộ Đám mây (GitHub Pages)', body, footer);
+            openModal('Cấu hình Đồng bộ Đám mây (Firebase)', body, footer);
         }
 
-        function saveCloudConfig() {
-            const url = document.getElementById('firebase-db-url').value.trim();
+        async function testFirebaseConnection() {
+            const inputUrl = document.getElementById('firebase-db-url').value.trim().replace(/\/+$/, '');
+            const statusEl = document.getElementById('firebase-test-result');
+            if (!inputUrl) {
+                statusEl.className = 'text-xs mt-1.5 font-medium text-amber-600';
+                statusEl.textContent = 'Vui lòng nhập URL trước khi kiểm tra.';
+                return;
+            }
+
+            statusEl.className = 'text-xs mt-1.5 font-medium text-slate-500';
+            statusEl.textContent = 'Đang kiểm tra kết nối...';
+
+            try {
+                const res = await fetch(`${inputUrl}/.json?shallow=true`);
+                if (res.ok) {
+                    statusEl.className = 'text-xs mt-1.5 font-bold text-emerald-600';
+                    statusEl.innerHTML = '<i class="fa-solid fa-circle-check"></i> Kết nối thành công! Database sẵn sàng hoạt động.';
+                } else {
+                    statusEl.className = 'text-xs mt-1.5 font-bold text-rose-600';
+                    statusEl.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> Lỗi HTTP ${res.status}: Hãy kiểm tra lại Rules (.read/.write = true) hoặc URL.`;
+                }
+            } catch (err) {
+                statusEl.className = 'text-xs mt-1.5 font-bold text-rose-600';
+                statusEl.innerHTML = '<i class="fa-solid fa-circle-xmark"></i> Không thể truy cập URL này. Vui lòng kiểm tra định dạng đường dẫn.';
+            }
+        }
+
+        async function saveCloudConfig() {
+            const url = document.getElementById('firebase-db-url').value.trim().replace(/\/+$/, '');
             localStorage.setItem('thpt2025_firebase_url', url);
+            updateCloudStatusUI();
             closeModal();
-            showToast(url ? 'Đã lưu cấu hình Firebase Database!' : 'Đã chuyển về chế độ lưu cục bộ (LocalStorage).', 'success');
+
+            if (url) {
+                showToast('Đã lưu cấu hình Firebase! Đang đồng bộ dữ liệu...', 'success');
+                await pullExamFromFirebase();
+                await syncSubmissionsFromFirebase(true);
+            } else {
+                showToast('Đã chuyển về chế độ lưu cục bộ (LocalStorage).', 'info');
+            }
         }
 
         // Utility HTML escaping
