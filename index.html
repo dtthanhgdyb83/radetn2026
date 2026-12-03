@@ -123,9 +123,13 @@
                         <p class="text-sm text-slate-500 mt-0.5">Cấu trúc: 24 câu Trắc nghiệm (6.0đ) + 4 câu Đúng/Sai [2 câu chung + 2 câu phân hóa CS/ICT] (4.0đ).</p>
                     </div>
                     <div class="flex flex-wrap gap-2.5">
+                        <button onclick="openAiGeneratorModal()" class="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold shadow-sm hover:shadow transition flex items-center gap-2">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i>
+                            <span>Ra đề bằng AI (Gemini)</span>
+                        </button>
                         <button onclick="generateRandomExam()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold shadow-sm hover:shadow transition flex items-center gap-2">
                             <i class="fa-solid fa-shuffle"></i>
-                            <span>Tạo đề ngẫu nhiên mới</span>
+                            <span>Trộn đề từ NH</span>
                         </button>
                         <button onclick="openAddQuestionModal()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold shadow-sm hover:shadow transition flex items-center gap-2">
                             <i class="fa-solid fa-plus"></i>
@@ -2540,6 +2544,258 @@
             } else {
                 showToast('Đã chuyển về chế độ lưu cục bộ (LocalStorage).', 'info');
             }
+        }
+
+        // =====================================================================
+        // GEMINI AI EXAM & QUESTION GENERATOR (REST API)
+        // =====================================================================
+        function getGeminiApiKey() {
+            return (localStorage.getItem('thpt2025_gemini_apikey') || '').trim();
+        }
+
+        function openAiGeneratorModal() {
+            const savedKey = getGeminiApiKey();
+            const body = `
+                <div class="space-y-4">
+                    <div class="bg-purple-50 border border-purple-200 p-3.5 rounded-xl text-xs text-purple-900 space-y-1">
+                        <div class="font-bold text-sm flex items-center gap-1.5">
+                            <i class="fa-solid fa-sparkles text-purple-600"></i>
+                            <span>Trợ lý AI Sinh Đề Thi Tin Học THPT 2025</span>
+                        </div>
+                        <p>Nhập <strong>Gemini API Key</strong> (lấy miễn phí tại <em>aistudio.google.com</em>) để AI tự động biên soạn câu hỏi mới chuẩn cấu trúc Bộ GD&ĐT 2025, tự động lưu vào Ngân hàng câu hỏi và cập nhật ngay lên đề thi.</p>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Gemini API Key <span class="text-red-500">*</span></label>
+                        <div class="flex gap-2">
+                            <input type="password" id="gemini-api-key" value="${escapeAttr(savedKey)}" placeholder="AIzaSy..." class="flex-1 p-2.5 border border-slate-300 rounded-xl text-sm font-mono">
+                            <button type="button" onclick="toggleApiKeyVisibility()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold">
+                                <i class="fa-solid fa-eye"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-700 mb-1">Chế độ tạo câu hỏi</label>
+                            <select id="ai-gen-mode" class="w-full p-2.5 border border-slate-300 rounded-xl text-sm bg-white font-medium">
+                                <option value="FULL_EXAM">Tạo trọn bộ 1 Đề mới (24 câu I + 6 câu II)</option>
+                                <option value="PART1_BATCH">Sinh thêm 12 câu Trắc nghiệm (Phần I)</option>
+                                <option value="PART2_BATCH">Sinh thêm 4 câu Đúng/Sai (Chung + CS + ICT)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-slate-700 mb-1">Mức độ phân hóa</label>
+                            <select id="ai-gen-level" class="w-full p-2.5 border border-slate-300 rounded-xl text-sm bg-white font-medium">
+                                <option value="Chuẩn đề minh họa Bộ GD&ĐT 2025 (40% Nhận biết, 30% Thông hiểu, 30% Vận dụng)">Chuẩn đề minh họa 2025 (Cân bằng)</option>
+                                <option value="Cơ bản, bám sát kiến thức trọng tâm SGK Tin học 12">Ôn tập cơ bản (Nhận biết - Thông hiểu)</option>
+                                <option value="Nâng cao, nhiều tình huống thực tế và mã nguồn Python/SQL">Vận dụng cao (Phân loại 8+ / 9+)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Chủ đề trọng tâm / Yêu cầu thêm (Tùy chọn)</label>
+                        <textarea id="ai-gen-topic" rows="2" placeholder="VD: Tập trung vào Trí tuệ nhân tạo tạo sinh, định dạng CSS Box Model, thuật toán sắp xếp Python và truy vấn SQL JOIN..." class="w-full p-2.5 border border-slate-300 rounded-xl text-sm"></textarea>
+                    </div>
+
+                    <div id="ai-gen-status" class="hidden p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-medium flex items-center gap-2.5">
+                        <i class="fa-solid fa-spinner fa-spin text-base text-indigo-600"></i>
+                        <span id="ai-gen-status-text">Đang kết nối Gemini AI để biên soạn câu hỏi...</span>
+                    </div>
+                </div>
+            `;
+            const footer = `
+                <button onclick="closeModal()" id="ai-btn-cancel" class="px-4 py-2 bg-slate-200 rounded-xl text-sm font-semibold">Đóng</button>
+                <button onclick="runGeminiExamGenerator()" id="ai-btn-submit" class="px-5 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-sm font-bold flex items-center gap-2">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                    <span>Bắt đầu sinh đề AI</span>
+                </button>
+            `;
+            openModal('Tạo Đề Thi Tự Động Với Gemini AI', body, footer);
+        }
+
+        function toggleApiKeyVisibility() {
+            const input = document.getElementById('gemini-api-key');
+            input.type = input.type === 'password' ? 'text' : 'password';
+        }
+
+        async function runGeminiExamGenerator() {
+            const apiKey = document.getElementById('gemini-api-key').value.trim();
+            if (!apiKey) {
+                showToast('Vui lòng nhập Gemini API Key!', 'error');
+                return;
+            }
+            localStorage.setItem('thpt2025_gemini_apikey', apiKey);
+
+            const mode = document.getElementById('ai-gen-mode').value;
+            const level = document.getElementById('ai-gen-level').value;
+            const customTopic = document.getElementById('ai-gen-topic').value.trim();
+
+            const statusBox = document.getElementById('ai-gen-status');
+            const statusText = document.getElementById('ai-gen-status-text');
+            const submitBtn = document.getElementById('ai-btn-submit');
+            const cancelBtn = document.getElementById('ai-btn-cancel');
+
+            statusBox.classList.remove('hidden');
+            submitBtn.disabled = true;
+            submitBtn.classList.add('opacity-60', 'cursor-not-allowed');
+            cancelBtn.disabled = true;
+
+            let countSpec = '';
+            if (mode === 'FULL_EXAM') {
+                countSpec = `- part1: đúng 24 câu hỏi trắc nghiệm 4 lựa chọn (A, B, C, D).
+- part2_common: đúng 2 câu hỏi Đúng/Sai phần chung (Mạng máy tính/An toàn thông tin và Thiết kế Web HTML/CSS).
+- part2_cs: đúng 2 câu hỏi Đúng/Sai định hướng Khoa học máy tính (Thuật toán, Python, Độ phức tạp).
+- part2_ict: đúng 2 câu hỏi Đúng/Sai định hướng Tin học ứng dụng (CSDL quan hệ, SQL, Phần mềm đồ họa/đa phương tiện).`;
+            } else if (mode === 'PART1_BATCH') {
+                countSpec = `- part1: đúng 12 câu hỏi trắc nghiệm 4 lựa chọn (A, B, C, D).
+- part2_common: mảng rỗng []
+- part2_cs: mảng rỗng []
+- part2_ict: mảng rỗng []`;
+            } else {
+                countSpec = `- part1: mảng rỗng []
+- part2_common: đúng 2 câu hỏi Đúng/Sai phần chung (Mạng máy tính & HTML/CSS).
+- part2_cs: đúng 1 câu hỏi Đúng/Sai định hướng Khoa học máy tính (Python/Thuật toán).
+- part2_ict: đúng 1 câu hỏi Đúng/Sai định hướng Tin học ứng dụng (CSDL SQL/Ứng dụng).`;
+            }
+
+            const prompt = `Bạn là chuyên gia khảo thí môn Tin học của Bộ Giáo dục và Đào tạo Việt Nam, am hiểu sâu sắc Chương trình GDPT 2018 lớp 12 và cấu trúc đề thi Tốt nghiệp THPT từ năm 2025.
+Hãy biên soạn bộ câu hỏi mới hoàn toàn (không trùng lặp) với mức độ: ${level}.
+${customTopic ? `Yêu cầu chủ đề trọng tâm: ${customTopic}` : 'Bao phủ đầy đủ các mạch kiến thức Tin học 12: Trí tuệ nhân tạo (AI), Mạng máy tính & Internet, Đạo đức số, Tạo trang web (HTML/CSS), Cơ sở dữ liệu & Hướng nghiệp.'}
+
+Số lượng cần tạo:
+${countSpec}
+
+YÊU CẦU ĐỊNH DẠNG JSON NGHIÊM NGẶT (chỉ trả về JSON thuần, không bọc trong markdown \`\`\`json):
+{
+  "part1": [
+    {
+      "topic": "Tên chủ đề",
+      "question": "Nội dung câu hỏi (nếu có thẻ HTML như <a>, <img> thì escape thành &lt;a&gt;, &lt;img&gt;)",
+      "options": ["Phương án A", "Phương án B", "Phương án C", "Phương án D"],
+      "answer": 0,
+      "explanation": "Giải thích ngắn gọn, chính xác tại sao đáp án đó đúng"
+    }
+  ],
+  "part2_common": [
+    {
+      "topic": "Tên chủ đề",
+      "stem": "Đoạn ngữ liệu tình huống thực tế hoặc đoạn mã HTML/CSS (nếu có code thì bọc trong <div class='code-snippet'>...</div> và dùng <br> xuống dòng)",
+      "statements": [
+        { "text": "Mệnh đề a)", "answer": true, "explanation": "Giải thích ý a" },
+        { "text": "Mệnh đề b)", "answer": false, "explanation": "Giải thích ý b" },
+        { "text": "Mệnh đề c)", "answer": true, "explanation": "Giải thích ý c" },
+        { "text": "Mệnh đề d)", "answer": false, "explanation": "Giải thích ý d" }
+      ]
+    }
+  ],
+  "part2_cs": [ ...cấu trúc giống part2_common, nội dung thuật toán Python/cấu trúc dữ liệu... ],
+  "part2_ict": [ ...cấu trúc giống part2_common, nội dung CSDL quan hệ/SQL/phần mềm số... ]
+}
+Lưu ý: "answer" trong part1 là số nguyên 0, 1, 2 hoặc 3 tương ứng chỉ số của options. "answer" trong statements của part2 là boolean true hoặc false.`;
+
+            const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+            let generatedData = null;
+            let lastError = '';
+
+            for (const model of modelsToTry) {
+                try {
+                    statusText.textContent = `Đang gọi mô hình ${model} để biên soạn câu hỏi (có thể mất 10-25 giây)...`;
+                    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            contents: [{ parts: [{ text: prompt }] }],
+                            generationConfig: {
+                                temperature: 0.75,
+                                responseMimeType: "application/json"
+                            }
+                        })
+                    });
+
+                    const resJson = await response.json();
+                    if (!response.ok) {
+                        lastError = resJson.error?.message || `HTTP ${response.status}`;
+                        continue;
+                    }
+
+                    const rawText = resJson.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                    const cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+                    generatedData = JSON.parse(cleanedJson);
+                    if (generatedData) break;
+                } catch (err) {
+                    lastError = err.message;
+                }
+            }
+
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('opacity-60', 'cursor-not-allowed');
+            cancelBtn.disabled = false;
+
+            if (!generatedData) {
+                statusBox.className = 'p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium';
+                statusBox.innerHTML = `<i class="fa-solid fa-circle-xmark mr-1"></i> Lỗi khi gọi Gemini API: ${escapeHTML(lastError)}`;
+                return;
+            }
+
+            // Gắn ID và lưu vào ngân hàng câu hỏi
+            const stamp = Date.now();
+            const newP1 = (generatedData.part1 || []).map((q, i) => ({
+                id: `ai_p1_${stamp}_${i}`,
+                topic: q.topic || 'Tin học 12 (AI)',
+                question: q.question,
+                options: q.options,
+                answer: Number(q.answer) || 0,
+                explanation: q.explanation || ''
+            }));
+            const newCommon = (generatedData.part2_common || []).map((q, i) => ({
+                id: `ai_p2c_${stamp}_${i}`,
+                topic: q.topic || 'Tin học 12 (AI)',
+                stem: q.stem,
+                statements: q.statements
+            }));
+            const newCS = (generatedData.part2_cs || []).map((q, i) => ({
+                id: `ai_p2cs_${stamp}_${i}`,
+                topic: q.topic || 'Khoa học máy tính (AI)',
+                stem: q.stem,
+                statements: q.statements
+            }));
+            const newICT = (generatedData.part2_ict || []).map((q, i) => ({
+                id: `ai_p2ict_${stamp}_${i}`,
+                topic: q.topic || 'Tin học ứng dụng (AI)',
+                stem: q.stem,
+                statements: q.statements
+            }));
+
+            if (newP1.length) questionBank.part1.unshift(...newP1);
+            if (newCommon.length) questionBank.part2_common.unshift(...newCommon);
+            if (newCS.length) questionBank.part2_cs.unshift(...newCS);
+            if (newICT.length) questionBank.part2_ict.unshift(...newICT);
+            saveQuestionBank();
+
+            // Cập nhật ngay vào đề thi đang xem
+            if (mode === 'FULL_EXAM' && newP1.length >= 24 && newCommon.length >= 2 && newCS.length >= 2 && newICT.length >= 2) {
+                currentExam = {
+                    part1: newP1.slice(0, 24),
+                    part2Common: newCommon.slice(0, 2),
+                    part2CS: newCS.slice(0, 2),
+                    part2ICT: newICT.slice(0, 2)
+                };
+                const randomCode = 'AI' + Math.floor(10 + Math.random() * 89);
+                document.getElementById('meta-code').value = randomCode;
+            } else {
+                // Thay thế các câu mới sinh vào đầu đề hiện tại
+                newP1.forEach((q, idx) => { if (idx < currentExam.part1.length) currentExam.part1[idx] = q; });
+                newCommon.forEach((q, idx) => { if (idx < currentExam.part2Common.length) currentExam.part2Common[idx] = q; });
+                newCS.forEach((q, idx) => { if (idx < currentExam.part2CS.length) currentExam.part2CS[idx] = q; });
+                newICT.forEach((q, idx) => { if (idx < currentExam.part2ICT.length) currentExam.part2ICT[idx] = q; });
+            }
+
+            renderExamPreview();
+            closeModal();
+            const addedTotal = newP1.length + newCommon.length + newCS.length + newICT.length;
+            showToast(`Gemini AI đã sinh thành công ${addedTotal} câu hỏi mới và cập nhật đề thi!`, 'success');
         }
 
         // Utility HTML escaping
